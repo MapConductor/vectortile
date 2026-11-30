@@ -91,9 +91,11 @@ pub struct FontStack {
     pub glyphs: HashMap<u32, Glyph>,
 }
 
-/// Decodes one `.pbf` response. A response may carry more than one stack.
+/// Decodes one `.pbf` response, gzipped or not. A response may carry more
+/// than one stack.
 pub fn decode(buf: &[u8]) -> Result<Vec<FontStack>> {
-    let mut reader = Reader::new(buf);
+    let buf = crate::gzip::inflate_if_gzip(buf).map_err(DecodeError)?;
+    let mut reader = Reader::new(&buf);
     let mut stacks = Vec::new();
     while !reader.done() {
         let (field, wire) = reader.tag()?;

@@ -127,7 +127,7 @@ fn zigzag(n: u64) -> i64 {
 // MVT messages
 // ---------------------------------------------------------------------------
 
-/// Decodes a `.pbf` vector tile.
+/// Decodes a `.pbf` / `.mvt` vector tile, gzipped or not.
 pub fn decode(buf: &[u8]) -> Result<Tile> {
     decode_filtered(buf, None)
 }
@@ -143,7 +143,9 @@ pub fn decode_only(buf: &[u8], wanted: &[String]) -> Result<Tile> {
 }
 
 fn decode_filtered(buf: &[u8], wanted: Option<&[String]>) -> Result<Tile> {
-    let mut reader = Reader::new(buf);
+    // Tiles stored gzipped and served as plain files arrive still compressed.
+    let buf = crate::gzip::inflate_if_gzip(buf).map_err(DecodeError)?;
+    let mut reader = Reader::new(&buf);
     let mut tile = Tile::default();
     while !reader.done() {
         let (field, wire) = reader.tag()?;
@@ -429,6 +431,24 @@ mod tests {
         let mut tile = Vec::new();
         delimited(3, &layer, &mut tile);
         tile
+    }
+
+    #[test]
+    fn decodes_a_gzipped_tile_the_same_as_the_plain_one() {
+        // tippecanoe's directory output, served as a plain file.
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&fixture()).unwrap();
+        let gzipped = encoder.finish().unwrap();
+
+        let plain = decode(&fixture()).expect("plain");
+        let inflated = decode(&gzipped).expect("gzipped");
+        assert_eq!(format!("{plain:?}"), format!("{inflated:?}"));
+        assert_eq!(
+            format!("{:?}", decode_only(&gzipped, &["landuse".to_owned()]).expect("filtered")),
+            format!("{plain:?}"),
+        );
     }
 
     #[test]
