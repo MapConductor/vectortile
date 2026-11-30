@@ -329,6 +329,12 @@ expanded by placeholder name), uses style-relative URLs like `"../../"`, and
 its services are not always Web Mercator. `Content-Encoding: gzip` is common and
 every real HTTP client undoes it transparently.
 
+Tiles *stored* gzipped and served as plain files are not undone by the client:
+tippecanoe's directory output (`-e`) writes every `.pbf` that way unless told
+`--no-tile-compression`. The decoder recognises the gzip magic (`1f 8b`, which
+no MVT or glyph message can start with) and inflates them itself, on every
+platform. `.mvt` and `.pbf` are the same bytes; the extension is never read.
+
 ## Layout
 
 ```

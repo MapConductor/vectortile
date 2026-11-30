@@ -52,6 +52,7 @@ mod memory_cache;
 pub mod expr;
 pub mod filter;
 pub mod glyphs;
+pub mod gzip;
 pub mod mercator;
 pub mod model;
 pub mod mvt;

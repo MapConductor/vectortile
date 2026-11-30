@@ -10,6 +10,11 @@ tiny-skia.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 earcutr = { version = "0.5", optional = true }
+# Tiles stored gzipped (tippecanoe's `-e` output) and served as plain files
+# reach the decoder still compressed; src/gzip.rs undoes that. Already in the
+# tree through tiny-skia's PNG encoder, with the same pure-Rust backend, so
+# this adds no new code to any build.
+flate2 = "1"
 # Direct dependency for encoding externally produced RGBA buffers (the GPU
 # path's readback). Already in the tree transitively via tiny-skia, so this
 # adds no new code to any build.

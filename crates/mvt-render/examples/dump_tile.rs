@@ -25,11 +25,6 @@ fn main() -> ExitCode {
         }
     };
 
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        eprintln!("{path} is gzip-compressed; refetch with `curl --compressed`");
-        return ExitCode::FAILURE;
-    }
-
     let tile = match mvt_render::mvt::decode(&bytes) {
         Ok(tile) => tile,
         Err(error) => {
