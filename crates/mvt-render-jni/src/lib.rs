@@ -540,6 +540,46 @@ pub extern "system" fn Java_com_mapconductor_vectortile_NativeRenderer_nativeAdd
 }
 
 #[no_mangle]
+/// Hands one glyph range fetched from `url` to the renderer, filed under the
+/// font the URL asked for rather than the name inside the PBF. Returns how
+/// many glyphs it gained.
+pub extern "system" fn Java_com_mapconductor_vectortile_NativeRenderer_nativeAddGlyphsForUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    url: JString,
+    pbf: JByteArray,
+) -> jint {
+    guarded(&mut env, 0, |env| {
+        let Some(renderer) = (unsafe { renderer(handle) }) else {
+            throw(env, ILLEGAL_ARGUMENT, "renderer handle is null");
+            return 0;
+        };
+        let url: String = match env.get_string(&url) {
+            Ok(value) => value.into(),
+            Err(error) => {
+                throw(env, ILLEGAL_ARGUMENT, &format!("bad glyph URL: {error}"));
+                return 0;
+            }
+        };
+        let bytes = match env.convert_byte_array(&pbf) {
+            Ok(value) => value,
+            Err(error) => {
+                throw(env, ILLEGAL_ARGUMENT, &format!("bad glyph data: {error}"));
+                return 0;
+            }
+        };
+        match renderer.add_glyphs_for_url(&url, &bytes) {
+            Ok(added) => added as jint,
+            Err(error) => {
+                throw(env, ILLEGAL_ARGUMENT, &format!("{error}"));
+                0
+            }
+        }
+    })
+}
+
+#[no_mangle]
 /// The style's sprite pair for this pixel ratio, as a JSON array of two URLs
 /// (index first, then image), or an empty array when the style has no sprite.
 pub extern "system" fn Java_com_mapconductor_vectortile_NativeRenderer_nativeSpriteUrls(

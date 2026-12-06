@@ -54,6 +54,9 @@ export class TileCache {
      */
     persistent: SourceTileCache | null = null;
 
+    /** Whether a tile fetched from `url` may be kept in {@link persistent}. */
+    persistable: (url: string) => boolean = () => true;
+
     /**
      * Returns the bytes for `url`, fetching via `fetcher` on a miss. A `null`
      * result (404, empty body) is cached too, so a known-missing tile is not
@@ -80,8 +83,9 @@ export class TileCache {
             return pending;
         }
 
+        const persistent = this.persistable(url) ? this.persistent : null;
         const request = (async (): Promise<{ bytes: Uint8Array | null; stored: boolean }> => {
-            const stored = await this.persistent?.get(url);
+            const stored = await persistent?.get(url);
             if (stored) {
                 if (stats) stats.diskHits += 1;
                 return { bytes: stored, stored: true };
@@ -99,7 +103,7 @@ export class TileCache {
                 this.inFlight.delete(url);
                 this.set(url, bytes);
                 // Nothing to write back for a tile that came from the store.
-                if (bytes && !stored) void this.persistent?.put(url, bytes);
+                if (bytes && !stored) void persistent?.put(url, bytes);
                 return bytes;
             });
         this.inFlight.set(url, request);

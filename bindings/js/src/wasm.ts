@@ -92,6 +92,12 @@ export interface WasmRenderer {
         limit: number,
     ): string;
     addGlyphs(pbf: Uint8Array): number;
+    /**
+     * Adds a glyph range fetched from `url`, filed under the font the URL
+     * asked for rather than the name inside the PBF. Use it whenever the URL
+     * is known.
+     */
+    addGlyphsForUrl(url: string, pbf: Uint8Array): number;
     hasGlyphs(): boolean;
     spriteUrls(pixelRatio: number): string;
     addSprite(json: string, png: Uint8Array): number;

@@ -11,6 +11,8 @@ export { TileCache } from './TileCache';
 export type { SourceFetchStats } from './TileCache';
 export { RenderedTileCache } from './RenderedTileCache';
 export { SourceTileCache } from './SourceTileCache';
+export { PMTilesSources } from './PMTilesSources';
+export type { PMTilesSourceHeader } from './PMTilesSources';
 export { loadWasm } from './wasm';
 export type { WasmRenderer } from './wasm';
 export type * from './protocol';
