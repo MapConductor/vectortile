@@ -590,6 +590,40 @@ pub unsafe extern "C" fn mvt_renderer_add_glyphs(
     result.unwrap_or(MVT_ERR_PANIC)
 }
 
+/// Adds one glyph range PBF fetched from `url`, filed under the font the URL
+/// asked for rather than the name inside the PBF. Returns how many glyphs it
+/// carried, or a negative error code.
+///
+/// # Safety
+/// `handle` must be live, `url` a NUL-terminated string, and `pbf` readable
+/// for `pbf_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mvt_renderer_add_glyphs_for_url(
+    handle: *mut MvtRenderer,
+    url: *const c_char,
+    pbf: *const u8,
+    pbf_len: usize,
+) -> c_int {
+    if handle.is_null() {
+        return MVT_ERR_NULL_HANDLE;
+    }
+    if pbf.is_null() || pbf_len == 0 {
+        return MVT_ERR_BAD_ARGUMENT;
+    }
+    let Some(url) = borrow_str(url) else {
+        return MVT_ERR_BAD_ARGUMENT;
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let bytes = std::slice::from_raw_parts(pbf, pbf_len);
+        (*handle)
+            .inner
+            .add_glyphs_for_url(url, bytes)
+            .map(|count| count as c_int)
+            .unwrap_or(MVT_ERR_RENDER_FAILED)
+    }));
+    result.unwrap_or(MVT_ERR_PANIC)
+}
+
 /// `1` when any glyph has been loaded, `0` when none, negative on failure.
 ///
 /// # Safety

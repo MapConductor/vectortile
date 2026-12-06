@@ -326,6 +326,16 @@ impl VectorTileRenderer {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// Adds one glyph range PBF fetched from `url`, filed under the font the
+    /// URL asked for rather than the name inside the PBF. Returns how many
+    /// glyphs it carried.
+    #[wasm_bindgen(js_name = addGlyphsForUrl)]
+    pub fn add_glyphs_for_url(&self, url: &str, pbf: &[u8]) -> Result<usize, JsError> {
+        self.inner
+            .add_glyphs_for_url(url, pbf)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Whether any glyph has been loaded. Labels need at least one.
     #[wasm_bindgen(js_name = hasGlyphs)]
     pub fn has_glyphs(&self) -> bool {

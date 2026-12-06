@@ -2,6 +2,7 @@ import { loadWasm, type WasmRenderer } from './wasm';
 import { TileCache, sourceFetchStats, type SourceFetchStats } from './TileCache';
 import { SourceTileCache } from './SourceTileCache';
 import { RenderedTileCache, digest } from './RenderedTileCache';
+import { PMTilesSources } from './PMTilesSources';
 
 export interface TileRequest {
     readonly x: number;
@@ -10,7 +11,15 @@ export interface TileRequest {
 }
 
 export interface TileRenderCoreOptions {
-    /** A `style.json` URL, its raw text, or the parsed object. */
+    /**
+     * A `style.json` URL, its raw text, or the parsed object.
+     *
+     * A vector source may name a PMTiles archive the way MapLibre does --
+     * `"url": "pmtiles://https://…/file.pmtiles"`, or
+     * `"tiles": ["pmtiles://<archive>/{z}/{x}/{y}"]`. The archive is read a
+     * range at a time (the server has to support HTTP `Range`), and its zoom
+     * range and bounds are taken from its header unless the style sets them.
+     */
     style: string | object;
     /**
      * How many pixels a rendered tile has on each edge. Defaults to 512.
@@ -54,7 +63,7 @@ export interface TileRenderCoreOptions {
     wasmUrl?: string | URL;
     /**
      * Headers sent with every source tile request — auth tokens, API keys.
-     * Plain data rather than a hook so it survives being cloned into a worker.
+     * PMTiles archives are read with them too. Plain data rather than a hook so it survives being cloned into a worker.
      */
     headers?: Record<string, string>;
     /**
@@ -164,6 +173,9 @@ export class TileRenderCore {
     private readonly fetchTile: (url: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
     private disposed = false;
 
+    /** The PMTiles archives the style reads from; empty when it names none. */
+    private readonly pmtiles: PMTilesSources;
+
     /** Glyph ranges somebody has already claimed, so two tiles do not both
      *  fetch the same one. */
     private readonly claimed = new Set<string>();
@@ -198,7 +210,7 @@ export class TileRenderCore {
      * says*, not by *what the renderer did with it*. Kept in step with the
      * Android and iOS bindings: they cache the output of the same core.
      */
-    static readonly outputVersion = 22;
+    static readonly outputVersion = 25;
 
     /**
      * Told when glyphs arrive and the tiles already on screen are missing
@@ -216,15 +228,28 @@ export class TileRenderCore {
         private readonly renderer: WasmRenderer,
         readonly tileSize: number,
         options: TileRenderCoreOptions,
+        pmtiles: PMTilesSources,
     ) {
+        this.pmtiles = pmtiles;
         this.cache = new TileCache(options.cacheBytes ?? 16 * 1024 * 1024);
-        this.fetchTile = options.fetchTile ?? makeFetcher(options.headers);
+        // An archive is ranges of one file, which no cache could revalidate
+        // by the tile's URL; keeping its tiles would keep them past a change
+        // to the file.
+        this.cache.persistable = (url) => !pmtiles.owns(url);
+        const fetchUrl = options.fetchTile ?? makeFetcher(options.headers);
+        // Tiles of an archive are read from it here, whatever fetches the
+        // rest: the renderer only ever sees tile URLs.
+        this.fetchTile = (url, signal) =>
+            pmtiles.owns(url) ? pmtiles.tile(url, signal) : fetchUrl(url, signal);
     }
 
     static async create(options: TileRenderCoreOptions): Promise<TileRenderCore> {
+        const pmtiles = new PMTilesSources(options.headers);
         const [wasm, styleText] = await Promise.all([
             loadWasm(options.wasmUrl),
-            resolveStyleText(options.style),
+            // `pmtiles://` sources become tiles this core reads from the
+            // archives itself.
+            resolveStyleText(options.style).then((text) => rewritePMTiles(pmtiles, text)),
         ]);
 
         // The renderer needs the CSS px a tile covers on screen, which is the
@@ -236,7 +261,7 @@ export class TileRenderCore {
             styleText,
             options.displayTileSize ?? tileSize,
         );
-        const core = new TileRenderCore(renderer, tileSize, options);
+        const core = new TileRenderCore(renderer, tileSize, options, pmtiles);
         core.styleKey = digest(styleText);
         if (options.persistRenderedTiles) core.rendered = await RenderedTileCache.open();
         if (options.persistSourceTiles) core.cache.persistent = await SourceTileCache.open();
@@ -252,7 +277,8 @@ export class TileRenderCore {
      * vector geometry is unchanged, only the paint applied to it, so a
      * recolour needs no refetch.
      */
-    async setStyle(styleText: string, onWarning?: (message: string) => void): Promise<void> {
+    async setStyle(text: string, onWarning?: (message: string) => void): Promise<void> {
+        const styleText = await rewritePMTiles(this.pmtiles, text);
         this.renderer.setStyle(styleText);
         // Rendered tiles are keyed by style, so the old ones stop being found.
         this.styleKey = digest(styleText);
@@ -540,7 +566,11 @@ export class TileRenderCore {
                 try {
                     const pbf = await this.fetchTile(url);
                     if (this.disposed || !pbf) return;
-                    if (this.renderer.addGlyphs(pbf) > 0) this.glyphsArrived();
+                    // Filed under the font the URL asked for: some servers
+                    // name their fonts differently inside (the Protomaps
+                    // fonts answer `Noto Sans Regular` with `Sans Regular`),
+                    // and glyphs filed under that name are never found.
+                    if (this.renderer.addGlyphsForUrl(url, pbf) > 0) this.glyphsArrived();
                 } catch {
                     // A range that will not load or parse is a tile drawn
                     // without those characters, not a failed render.
@@ -648,21 +678,21 @@ export class TileRenderCore {
         const ranges = await Promise.all(
             urls.map(async (url) => {
                 try {
-                    return await this.fetchTile(url);
+                    return { url, pbf: await this.fetchTile(url) };
                 } catch {
                     // A range that will not load is a tile drawn without those
                     // characters, not a failed render.
-                    return null;
+                    return { url, pbf: null };
                 }
             }),
         );
         if (this.disposed) return 0;
 
         let added = 0;
-        for (const pbf of ranges) {
+        for (const { url, pbf } of ranges) {
             if (!pbf) continue;
             try {
-                this.renderer.addGlyphs(pbf);
+                this.renderer.addGlyphsForUrl(url, pbf);
                 added += 1;
             } catch {
                 // A malformed range is a bad download, not a reason to stop.
@@ -730,6 +760,16 @@ export class TileRenderCore {
         if (this.notifyTimer) clearTimeout(this.notifyTimer);
         this.notifyTimer = null;
         this.cache.clear();
+        this.pmtiles.close();
         this.renderer.free();
+    }
+}
+
+/** `styleText` with its PMTiles sources read by `pmtiles`; unchanged when it names none. */
+async function rewritePMTiles(pmtiles: PMTilesSources, styleText: string): Promise<string> {
+    try {
+        return await pmtiles.rewrite(styleText);
+    } catch (error) {
+        throw new Error(`a PMTiles source could not be opened: ${String(error)}`);
     }
 }

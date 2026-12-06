@@ -186,6 +186,47 @@ impl GlyphRequest {
     }
 }
 
+/// The fontstack a glyph URL asked for, read back through the template that
+/// made it: `https://h/{fontstack}/{range}.pbf` and `https://h/A%20B/0-255.pbf`
+/// give `A B`. None when the URL does not fit the template.
+fn fontstack_from_url(template: &str, url: &str) -> Option<String> {
+    let (prefix, rest) = template.split_once("{fontstack}")?;
+    let (middle, suffix) = rest.split_once("{range}")?;
+    let inner = url.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    // The range is the last thing before the suffix and is all digits and
+    // one dash; the fontstack is everything before the separator that
+    // precedes it, whatever it contains.
+    let range_start = inner
+        .rfind(|c: char| !(c.is_ascii_digit() || c == '-'))
+        .map_or(0, |i| i + inner[i..].chars().next().map_or(1, char::len_utf8));
+    let head = inner[..range_start].strip_suffix(middle)?;
+    if head.is_empty() {
+        return None;
+    }
+    Some(percent_decode(head))
+}
+
+/// Undoes the `%XX` escapes a host may have put in a fontstack. Anything that
+/// does not decode is left as it was.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| value.to_owned())
+}
+
 /// Whether `needle` appears anywhere in `haystack`.
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
@@ -449,6 +490,40 @@ impl Renderer {
     /// real rather than promised by a signature.
     pub fn add_glyphs(&self, pbf: &[u8]) -> Result<usize, RenderError> {
         let stacks = glyphs::decode(pbf).map_err(|e| RenderError::Decode(e.to_string()))?;
+        let mut store = self
+            .glyphs
+            .write()
+            .map_err(|_| RenderError::Decode("glyph store poisoned".into()))?;
+        let mut added = 0;
+        for stack in stacks {
+            added += stack.glyphs.len();
+            store.insert(stack);
+        }
+        Ok(added)
+    }
+
+    /// Adds the glyphs fetched from `url`, one of the URLs the style's
+    /// `glyphs` template names, filed under the font that URL asked for.
+    ///
+    /// Prefer this to [`Renderer::add_glyphs`]. A glyph PBF names its font
+    /// inside, and servers do not always use the name the style asked for --
+    /// the Protomaps fonts answer `Noto Sans Regular` with a stack called
+    /// `Sans Regular`. Filed under the inner name the glyphs are never found
+    /// and the labels never draw. MapLibre files them under the requested
+    /// name, and so does this. When `url` does not fit the template it falls
+    /// back to the inner name, as `add_glyphs` does.
+    pub fn add_glyphs_for_url(&self, url: &str, pbf: &[u8]) -> Result<usize, RenderError> {
+        let mut stacks = glyphs::decode(pbf).map_err(|e| RenderError::Decode(e.to_string()))?;
+        let requested = self
+            .glyphs_url_template()
+            .and_then(|template| fontstack_from_url(template, url));
+        if let Some(name) = requested {
+            // A response may carry several stacks; only a single one can be
+            // the font that was asked for.
+            if let [stack] = stacks.as_mut_slice() {
+                stack.name = name;
+            }
+        }
         let mut store = self
             .glyphs
             .write()
@@ -2244,6 +2319,94 @@ mod tests {
         assert_eq!(ink(&renderer), 0, "no glyphs, no labels");
         renderer.add_glyphs(&glyph_pbf("F", &[0x41])).unwrap();
         assert!(ink(&renderer) > 0, "the label draws once its glyphs are in");
+    }
+
+    /// A glyph server may name its font differently inside the PBF than the
+    /// style does: the Protomaps fonts answer `Noto Sans Regular` with a
+    /// stack called `Sans Regular`. Filed by URL, the glyphs are found under
+    /// the name the style asked for, as MapLibre finds them.
+    #[test]
+    fn files_glyphs_under_the_font_the_url_asked_for() {
+        let style = Style::from_json(&json!({
+            "version": 8,
+            "glyphs": "https://example.com/fonts/{fontstack}/{range}.pbf",
+            "sources": { "src": { "type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"] } },
+            "layers": [
+                { "id": "bg", "type": "background", "paint": { "background-color": "#ffffff" } },
+                {
+                    "id": "labels", "type": "symbol", "source": "src", "source-layer": "place",
+                    "layout": { "text-field": "{name}", "text-font": ["Noto Sans Regular"], "text-size": 40 },
+                    "paint": { "text-color": "#000000" }
+                }
+            ]
+        }))
+        .unwrap();
+        let tile = fixtures::encode_tile(&[fixtures::LayerSpec {
+            name: "place".into(),
+            extent: 4096,
+            features: vec![fixtures::FeatureSpec {
+                geom: fixtures::Geom::Point,
+                points: vec![(2048, 2048)],
+                props: vec![("name".into(), "A".into())],
+            }],
+        }]);
+        let ink = |renderer: &Renderer| {
+            let (pixmap, _) = renderer
+                .render_pixmap(10, 512, 300, 256, &[Some(&tile)])
+                .expect("renders");
+            pixmap
+                .pixels()
+                .iter()
+                .filter(|p| p.red() < 200 || p.green() < 200 || p.blue() < 200)
+                .count()
+        };
+
+        // The inner name alone: what add_glyphs did, and why labels vanished.
+        let by_inner_name = Renderer::from_style(style.clone());
+        by_inner_name
+            .add_glyphs(&glyph_pbf("Sans Regular", &[0x41]))
+            .unwrap();
+        assert_eq!(ink(&by_inner_name), 0, "filed under the wrong name");
+
+        for url in [
+            "https://example.com/fonts/Noto Sans Regular/0-255.pbf",
+            "https://example.com/fonts/Noto%20Sans%20Regular/0-255.pbf",
+        ] {
+            let renderer = Renderer::from_style(style.clone());
+            let needed = renderer.needed_glyphs(10, 512, 300, &[Some(&tile)]);
+            assert_eq!(needed.len(), 1);
+            renderer
+                .add_glyphs_for_url(url, &glyph_pbf("Sans Regular", &[0x41]))
+                .unwrap();
+            assert!(ink(&renderer) > 0, "drawn with the glyphs fetched from {url}");
+            assert!(
+                renderer.needed_glyphs(10, 512, 300, &[Some(&tile)]).is_empty(),
+                "and not asked for again"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_fontstack_back_out_of_a_glyph_url() {
+        let t = "https://h/fonts/{fontstack}/{range}.pbf";
+        assert_eq!(
+            fontstack_from_url(t, "https://h/fonts/Noto Sans Regular/0-255.pbf").as_deref(),
+            Some("Noto Sans Regular")
+        );
+        assert_eq!(
+            fontstack_from_url(t, "https://h/fonts/Noto%20Sans%20Bold/256-511.pbf").as_deref(),
+            Some("Noto Sans Bold")
+        );
+        assert_eq!(
+            fontstack_from_url(t, "https://h/fonts/A,B/0-255.pbf").as_deref(),
+            Some("A,B")
+        );
+        assert_eq!(fontstack_from_url(t, "https://other/0-255.pbf"), None);
+        let q = "https://h/glyphs?font={fontstack}&r={range}&key=k";
+        assert_eq!(
+            fontstack_from_url(q, "https://h/glyphs?font=Open Sans&r=0-255&key=k").as_deref(),
+            Some("Open Sans")
+        );
     }
 
     /// Builds a glyph pbf carrying a solid square for each codepoint.

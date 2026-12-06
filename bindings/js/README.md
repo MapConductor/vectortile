@@ -4,9 +4,11 @@ Renders a MapLibre vector style to raster tiles in the browser, so map backends
 that cannot display a vector style — Google Maps, MapKit, HERE, ArcGIS, Cesium —
 can show one through an ordinary raster layer.
 
-**No framework dependency, and no runtime dependencies at all.** The renderer is
-a Rust core compiled to wasm, shared with the Android and iOS modules; this
-package is the browser binding around it. React bindings live in
+**No framework dependency.** The one runtime dependency is
+[`pmtiles`](https://github.com/protomaps/PMTiles), loaded only when a style
+names a PMTiles archive. The renderer is a Rust core compiled to wasm, shared
+with the Android and iOS modules; this package is the browser binding around
+it. React bindings live in
 `@mapconductor/react-vectortile`, which is a thin component on top of this.
 
 ```bash
@@ -31,6 +33,26 @@ const template = provider.attachTo(tileServer, 'my-route');
 
 Rendering runs in a Web Worker by default, so a burst of tiles does not block
 the main thread.
+
+## PMTiles
+
+A vector source may name a PMTiles archive the way MapLibre does:
+
+```json
+"sources": {
+  "basemap": { "type": "vector", "url": "pmtiles://https://example.com/basemap.pmtiles" }
+}
+```
+
+`"tiles": ["pmtiles://<archive>/{z}/{x}/{y}"]` works too. The archive is read
+a range at a time, so it can be any size, but the server has to support HTTP
+`Range` (and expose `ETag` to CORS). Its zoom range and bounds come from its
+header unless the style sets them. `headers` are sent with the archive's
+requests as well.
+
+A map that draws the style itself needs the archive's tiles at a URL it can
+fetch. `PMTilesSources.rewriteServedBy` rewrites the style to name them under
+any template, and `servedTile` answers those requests.
 
 ## Restyling
 
