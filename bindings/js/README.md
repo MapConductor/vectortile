@@ -4,9 +4,10 @@ Renders a MapLibre vector style to raster tiles in the browser, so map backends
 that cannot display a vector style — Google Maps, MapKit, HERE, ArcGIS, Cesium —
 can show one through an ordinary raster layer.
 
-**No framework dependency.** The one runtime dependency is
-[`pmtiles`](https://github.com/protomaps/PMTiles), loaded only when a style
-names a PMTiles archive. The renderer is a Rust core compiled to wasm, shared
+**No framework dependency, and no third-party code.** The one runtime
+dependency is `@mapconductor/js-sdk-core`, whose `PMTilesArchive` reads the
+[PMTiles](https://github.com/protomaps/PMTiles) archives a style names (spec
+versions 3 and 2). The renderer is a Rust core compiled to wasm, shared
 with the Android and iOS modules; this package is the browser binding around
 it. React bindings live in
 `@mapconductor/react-vectortile`, which is a thin component on top of this.
