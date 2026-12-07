@@ -1,4 +1,4 @@
-import type { PMTiles } from 'pmtiles';
+import { PMTilesArchive, PMTilesTileType, pmtilesTileTypeName } from '@mapconductor/js-sdk-core';
 import { digest } from './RenderedTileCache';
 
 /** What a style source says about where its tiles are. */
@@ -22,19 +22,6 @@ export interface PMTilesSourceHeader {
     readonly maxLat: number;
 }
 
-/** `TileType.Mvt` in the `pmtiles` package. */
-const TILE_TYPE_MVT = 1;
-
-const TILE_TYPE_NAMES: Record<number, string> = {
-    0: 'unknown',
-    1: 'MVT',
-    2: 'PNG',
-    3: 'JPEG',
-    4: 'WebP',
-    5: 'AVIF',
-    6: 'MLT',
-};
-
 /**
  * The PMTiles archives a style reads from, and the style rewritten to name
  * their tiles.
@@ -48,9 +35,9 @@ const TILE_TYPE_NAMES: Record<number, string> = {
  * renderer ({@link rewrite}), or whatever the caller serves them under for a
  * map ({@link rewriteServedBy}, answered by {@link servedTile}).
  *
- * The archives are read with the `pmtiles` package, a range at a time, so a
- * remote archive can be any size; the server has to support HTTP `Range`.
- * It is loaded only when a style names an archive.
+ * The archives are read with `PMTilesArchive` from `@mapconductor/js-sdk-core`
+ * (spec versions 3 and 2, no third-party code), a range at a time, so a remote
+ * archive can be any size; the server has to support HTTP `Range`.
  *
  * Archives are kept by location, so a restyle that names the same file reads
  * it with the directories already loaded. A location becomes a short token
@@ -64,7 +51,7 @@ export class PMTilesSources {
     /** What {@link rewrite} names the archive's tiles with. */
     private static readonly INTERNAL_SCHEME = 'mcpmtiles://';
 
-    private readonly archives = new Map<string, Promise<PMTiles>>();
+    private readonly archives = new Map<string, Promise<PMTilesArchive>>();
     private readonly locations = new Map<string, string>();
 
     constructor(private readonly headers: Record<string, string> = {}) {}
@@ -127,8 +114,8 @@ export class PMTilesSources {
             if (location === null) continue;
             const token = this.tokenOf(location);
             const header = await this.header(token);
-            if (header.tileType !== TILE_TYPE_MVT) {
-                const kind = TILE_TYPE_NAMES[header.tileType] ?? `type ${header.tileType}`;
+            if (header.tileType !== PMTilesTileType.Mvt) {
+                const kind = pmtilesTileTypeName(header.tileType);
                 throw new Error(`source "${id}" is a ${kind} archive; a vector source needs MVT tiles`);
             }
             delete source.url;
@@ -184,13 +171,12 @@ export class PMTilesSources {
         const opening = this.open(token);
         const archive = await opening;
         try {
-            const response = await archive.getZxy(z, x, y, signal);
-            if (!response || response.data.byteLength === 0) return null;
-            return new Uint8Array(response.data);
+            const tile = await archive.getTile(z, x, y, signal);
+            return tile && tile.length > 0 ? tile : null;
         } catch (error) {
-            // The reader keeps a directory read that failed, so every tile
-            // under it would fail the same way. Open the archive afresh next
-            // time; a cancelled read is not a failure of the archive.
+            // The archive keeps no read that failed, so the next request reads
+            // it afresh. Forget the archive only if it can no longer be read
+            // at all; a cancelled read is not a failure of the archive.
             if ((error as { name?: string } | null)?.name !== 'AbortError' && this.archives.get(token) === opening) {
                 this.archives.delete(token);
             }
@@ -200,8 +186,16 @@ export class PMTilesSources {
 
     /** The header of the archive `token` names. */
     async header(token: string): Promise<PMTilesSourceHeader> {
-        const archive = await this.open(token);
-        return archive.getHeader();
+        const { header } = await this.open(token);
+        return {
+            tileType: header.tileType,
+            minZoom: header.minZoom,
+            maxZoom: header.maxZoom,
+            minLon: header.minLongitude,
+            minLat: header.minLatitude,
+            maxLon: header.maxLongitude,
+            maxLat: header.maxLatitude,
+        };
     }
 
     /** Forgets every archive. Reads in flight finish; nothing is reused. */
@@ -218,19 +212,14 @@ export class PMTilesSources {
         return token;
     }
 
-    private open(token: string): Promise<PMTiles> {
+    private open(token: string): Promise<PMTilesArchive> {
         const existing = this.archives.get(token);
         if (existing) return existing;
         const location = this.locations.get(token);
         if (location === undefined) return Promise.reject(new Error(`unknown PMTiles archive ${token}`));
-        const opening = (async () => {
-            const { PMTiles, FetchSource } = await import('pmtiles');
-            const archive = new PMTiles(new FetchSource(location, new Headers(this.headers)));
-            // Reads the header and the root directory, so a location that is
-            // not an archive fails here rather than on the first tile.
-            await archive.getHeader();
-            return archive;
-        })();
+        // Reads the header and the root directory, so a location that is not
+        // an archive fails here rather than on the first tile.
+        const opening = PMTilesArchive.open(location, this.headers);
         this.archives.set(token, opening);
         // A failed open is not kept: the next request tries again.
         opening.catch(() => {
