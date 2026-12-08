@@ -1,6 +1,6 @@
 {
   "name": "@mapconductor/vectortile",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "MapLibre-style vector tiles rendered to raster tiles in the browser, via a Rust/wasm core",
   "type": "module",
   "main": "./dist/index.js",
