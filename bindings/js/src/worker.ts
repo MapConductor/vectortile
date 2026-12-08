@@ -10,6 +10,7 @@
  */
 import { TileRenderCore } from './TileRenderCore';
 import type { WorkerRequest, WorkerResponse } from './protocol';
+import { RenderScheduler } from './RenderScheduler';
 
 /**
  * Minimal shape of the worker global. Declared locally rather than pulling in
@@ -35,6 +36,9 @@ function reply(message: WorkerResponse, transfer?: Transferable[]): void {
 
 /** Renders the host may still call off, by id. */
 const inFlight = new Map<number, AbortController>();
+
+/** Which tile is drawn next, and which are given up -- see RenderScheduler. */
+const scheduler = new RenderScheduler();
 
 ctx.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
     const message = event.data;
@@ -136,11 +140,14 @@ ctx.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
             .then((renderer) => {
                 const abort = new AbortController();
                 inFlight.set(message.id, abort);
-                return renderer
-                    .renderTile(
-                        { z: message.z, x: message.x, y: message.y },
-                        message.content ?? 'full',
-                        abort.signal,
+                const content = message.content ?? 'full';
+                return scheduler
+                    .run(content, message.z, abort.signal, () =>
+                        renderer.renderTile(
+                            { z: message.z, x: message.x, y: message.y },
+                            content,
+                            abort.signal,
+                        ),
                     )
                     .finally(() => inFlight.delete(message.id));
             })

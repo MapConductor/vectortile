@@ -7,6 +7,8 @@ export type {
 } from './VectorTileProvider';
 export { TileRenderCore } from './TileRenderCore';
 export type { TileRenderCoreOptions, TileContent } from './TileRenderCore';
+export { RenderScheduler, SupersededError } from './RenderScheduler';
+export type { RenderSchedulerOptions } from './RenderScheduler';
 export { TileCache } from './TileCache';
 export type { SourceFetchStats } from './TileCache';
 export { RenderedTileCache } from './RenderedTileCache';
