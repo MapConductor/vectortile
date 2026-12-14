@@ -213,6 +213,17 @@ export class TileRenderCore {
     static readonly outputVersion = 25;
 
     /**
+     * Rendered tiles this binding stored that must not be served again, as a
+     * number in the key next to {@link outputVersion}; that one is kept in
+     * step with the other bindings, this one is the web's own.
+     *
+     * 1: a source tile that failed to fetch was drawn as a source with nothing
+     * in it, and the result stored for good -- a ground with holes, kept
+     * forever.
+     */
+    static readonly storeEpoch = 1;
+
+    /**
      * Told when glyphs arrive and the tiles already on screen are missing
      * labels because of it. The host must make the map refetch — nothing else
      * will replace them.
@@ -339,8 +350,12 @@ export class TileRenderCore {
 
     /**
      * Fetches everything the plan asks for and packs it the way wasm takes it:
-     * one concatenated buffer plus a length table, `0` for a tile that failed
-     * to fetch.
+     * one concatenated buffer plus a length table, `0` for a tile the source
+     * does not have.
+     *
+     * Rejects when any of them could not be fetched, the ring of neighbours
+     * included: a tile drawn without some of its sources looks like a tile
+     * with less on it, and is kept as one. Failing it lets the map ask again.
      *
      * An array-of-arrays would need a marshaller on every platform; this needs
      * none, which is why the wasm, JNI and C surfaces all agree on the shape.
@@ -411,6 +426,9 @@ export class TileRenderCore {
     /**
      * Renders one tile to PNG bytes, warming its glyphs first.
      *
+     * Throws when a source tile it needs could not be fetched, unless `signal`
+     * was aborted (then null, like every other cancelled tile).
+     *
      * The tile is drawn with whatever glyphs are already in, exactly as
      * MapLibre does it: waiting for the ranges means a tile at low zoom draws
      * nothing for many seconds. The ones that arrive later bring their labels
@@ -437,6 +455,7 @@ export class TileRenderCore {
                 this.styleKey,
                 String(this.tileSize),
                 `v${TileRenderCore.outputVersion}`,
+                `e${TileRenderCore.storeEpoch}`,
                 generation,
                 `${z}/${x}/${y}`,
             );
@@ -454,7 +473,23 @@ export class TileRenderCore {
 
         const stats = sourceFetchStats();
         const fetchStarted = performance.now();
-        const packed = await this.packTiles(request, content, signal, stats);
+        let packed: { data: Uint8Array; lengths: Uint32Array } | null;
+        try {
+            packed = await this.packTiles(request, content, signal, stats);
+        } catch (error) {
+            const fetchMs = Math.round(performance.now() - fetchStarted);
+            // Given up on by the caller: nobody reads the answer.
+            if (this.disposed || signal?.aborted) {
+                debug(() => `tile ${z}/${x}/${y} ${content} cancelled after ${fetchMs}ms ${describe(stats)}`);
+                return null;
+            }
+            // Not drawn without it: a failure, which the host can retry or
+            // show, rather than a tile that looks finished.
+            debug(() => `tile ${z}/${x}/${y} ${content} failed after ${fetchMs}ms: ${String(error)}`);
+            throw new Error(`tile ${z}/${x}/${y}: a source tile could not be fetched: ${String(error)}`, {
+                cause: error,
+            });
+        }
         const fetchMs = Math.round(performance.now() - fetchStarted);
         if (!packed || signal?.aborted) {
             debug(() => `tile ${z}/${x}/${y} ${content} cancelled after ${fetchMs}ms ${describe(stats)}`);
@@ -620,6 +655,8 @@ export class TileRenderCore {
      * stacked raster layers and the map shows one: the halves are drawn in
      * parallel, and a font landing redraws only the transparent one, so a
      * label appearing never blanks the map underneath it.
+     *
+     * Throws when a source tile it needs could not be fetched.
      */
     async renderGeometryTile(request: TileRequest): Promise<Uint8Array | null> {
         const packed = await this.packTiles(request);
@@ -638,6 +675,8 @@ export class TileRenderCore {
      *
      * `pixels` is **premultiplied** RGBA. Handing it to a canvas as straight
      * alpha turns every halo grey.
+     *
+     * Throws when a source tile it needs could not be fetched.
      */
     async renderLabelTile(
         request: TileRequest,
@@ -668,7 +707,13 @@ export class TileRenderCore {
      * count is non-zero.
      */
     async warmGlyphs(request: TileRequest): Promise<number> {
-        const packed = await this.packTiles(request);
+        let packed: { data: Uint8Array; lengths: Uint32Array } | null;
+        try {
+            packed = await this.packTiles(request);
+        } catch {
+            // Nothing to warm from; the render that follows reports the failure.
+            return 0;
+        }
         if (!packed) return 0;
         const { z, x, y } = request;
         const urls = JSON.parse(
@@ -736,6 +781,8 @@ export class TileRenderCore {
     /**
      * Whether this tile has to be drawn on the CPU because the style paints
      * something a GPU path cannot — today, a patterned fill.
+     *
+     * Throws when a source tile it needs could not be fetched.
      */
     async needsCpu(request: TileRequest): Promise<boolean> {
         const packed = await this.packTiles(request);

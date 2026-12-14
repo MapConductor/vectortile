@@ -105,7 +105,7 @@ describe('TileCache', () => {
         for (const one of all) assert.deepEqual(one, bytes(9));
     });
 
-    it('counts an aborted fetch as cancelled and caches nothing', async () => {
+    it('counts an aborted fetch as cancelled, rejects, and caches nothing', async () => {
         const cache = new TileCache();
         const stats = {
             memoryHits: 0,
@@ -121,8 +121,53 @@ describe('TileCache', () => {
             throw error;
         };
 
-        assert.equal(await cache.get('d.pbf', abort, undefined, stats), null);
+        await assert.rejects(cache.get('d.pbf', abort, undefined, stats), { name: 'AbortError' });
         assert.equal(stats.cancelled, 1);
+        assert.equal(cache.size, 0, 'an abort is not a tile with nothing in it');
+    });
+
+    /**
+     * A 503 cached as "nothing here" drew every tile that needed the source
+     * without it, handed those out as finished, and the map kept them.
+     */
+    it('rejects a failed fetch, caches nothing, and fetches it again next time', async () => {
+        const cache = new TileCache();
+        let fetches = 0;
+        const failing = async () => {
+            fetches += 1;
+            throw new Error('tile fetch failed: 503');
+        };
+
+        await assert.rejects(cache.get('f.pbf', failing), /503/);
+        assert.equal(cache.size, 0);
+        assert.deepEqual(await cache.get('f.pbf', async () => { fetches += 1; return bytes(5); }), bytes(5));
+        assert.equal(fetches, 2, 'the failure was not remembered');
+    });
+
+    it('fails every caller sharing a fetch that fails', async () => {
+        const cache = new TileCache();
+        let release;
+        const gate = new Promise((resolve) => (release = resolve));
+        const failing = async () => {
+            await gate;
+            throw new Error('tile fetch failed: 503');
+        };
+        const all = [cache.get('g.pbf', failing), cache.get('g.pbf', failing), cache.get('g.pbf', failing)];
+        release();
+        const settled = await Promise.allSettled(all);
+        assert.deepEqual(settled.map((s) => s.status), ['rejected', 'rejected', 'rejected']);
+    });
+
+    it('still caches a tile the source does not have', async () => {
+        const cache = new TileCache();
+        let fetches = 0;
+        const missing = async () => {
+            fetches += 1;
+            return null;
+        };
+        assert.equal(await cache.get('h.pbf', missing), null);
+        assert.equal(await cache.get('h.pbf', missing), null);
+        assert.equal(fetches, 1);
     });
 
     it('keeps working when there is no store at all', async () => {

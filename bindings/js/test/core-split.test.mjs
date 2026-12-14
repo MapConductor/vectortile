@@ -40,6 +40,7 @@ describe('split layers', () => {
             wasmUrl: { module_or_path: await read('../../pkg/mvt_render_wasm_bg.wasm') },
             fetchTile: async (url) => {
                 options.onFetch?.(url);
+                if (options.fail?.(url)) throw new Error(`tile fetch failed: 503 ${url}`);
                 // Source tiles and glyph ranges are both .pbf on the same
                 // host; only the path separates them.
                 if (url.includes('/font/')) return options.starve ? null : glyphs;
@@ -127,6 +128,42 @@ describe('split layers', () => {
             only(ground).length < only(labels).length,
             `ground fetched ${only(ground).length}, labels ${only(labels).length}`,
         );
+    });
+
+    /**
+     * A source tile that could not be fetched fails the whole tile, rather
+     * than drawing it with less on it: that looks finished, and the map keeps
+     * it. The host retries a failure, or shows it as one.
+     */
+    it('fails the tile when its own source tile could not be fetched', async () => {
+        const subject = await core({ fail: (u) => !u.includes('/font/') });
+        await assert.rejects(subject.renderTile(target, 'ground'), /could not be fetched/);
+    });
+
+    it('fails the tile when only a neighbour its labels need could not be fetched', async () => {
+        const own = new Set();
+        await (await core({ onFetch: (u) => own.add(u) })).renderTile(target, 'ground');
+
+        const subject = await core({ fail: (u) => !u.includes('/font/') && !own.has(u) });
+        assert.ok(isPng(await subject.renderTile(target, 'ground')), 'the ground needs no neighbours');
+        await assert.rejects(subject.renderTile(target, 'labels'), /could not be fetched/);
+        await assert.rejects(subject.renderTile(target, 'full'), /could not be fetched/);
+    });
+
+    it('draws the tile once the source answers again', async () => {
+        let down = true;
+        const subject = await core({ fail: (u) => down && !u.includes('/font/') });
+        await assert.rejects(subject.renderTile(target, 'ground'));
+        down = false;
+        assert.ok(isPng(await subject.renderTile(target, 'ground')), 'the failure was not remembered');
+    });
+
+    it('answers a tile given up on with null, not a failure', async () => {
+        const subject = await core({ fail: () => true });
+        const gone = new AbortController();
+        const pending = subject.renderTile(target, 'ground', gone.signal);
+        gone.abort();
+        assert.equal(await pending, null);
     });
 
     /** A range claimed by one tile must not be fetched again by the next. */
