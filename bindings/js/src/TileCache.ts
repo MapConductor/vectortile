@@ -61,6 +61,13 @@ export class TileCache {
      * Returns the bytes for `url`, fetching via `fetcher` on a miss. A `null`
      * result (404, empty body) is cached too, so a known-missing tile is not
      * re-requested on every pan.
+     *
+     * A fetch that fails -- the server answered with an error, the network
+     * failed, or it was aborted -- rejects, for every caller sharing it, and
+     * nothing is cached: it is not a tile with nothing in it. Caching it as
+     * one drew every tile that needed it without that source, handed those
+     * out as finished, and the map kept them; nothing showed that anything
+     * had gone wrong. The next request fetches it again.
      */
     get(
         url: string,
@@ -92,20 +99,22 @@ export class TileCache {
             }
             if (stats) stats.networkFetches += 1;
             return { bytes: await fetcher(url, signal), stored: false };
-        })()
-            .catch((error: unknown) => {
-                if ((error as { name?: string } | null)?.name === 'AbortError' && stats) {
-                    stats.cancelled += 1;
-                }
-                return { bytes: null, stored: false };
-            })
-            .then(({ bytes, stored }) => {
+        })().then(
+            ({ bytes, stored }) => {
                 this.inFlight.delete(url);
                 this.set(url, bytes);
                 // Nothing to write back for a tile that came from the store.
                 if (bytes && !stored) void persistent?.put(url, bytes);
                 return bytes;
-            });
+            },
+            (error: unknown) => {
+                this.inFlight.delete(url);
+                if ((error as { name?: string } | null)?.name === 'AbortError' && stats) {
+                    stats.cancelled += 1;
+                }
+                throw error;
+            },
+        );
         this.inFlight.set(url, request);
         return request;
     }
